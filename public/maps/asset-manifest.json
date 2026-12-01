@@ -169,18 +169,45 @@
   },
   "archive": {
     "path": "mapawa_malasag.pmtiles",
-    "source": "https://build.protomaps.com/20261118.pmtiles",
+    "source": "https://build.protomaps.com/20261129.pmtiles",
     "bounds": [
-      124.14,
-      7.96,
-      124.8,
-      8.58
+      124.1,
+      6.85,
+      126,
+      9.23
     ],
-    "minZoom": 8,
+    "minZoom": 6,
     "maxZoom": 15,
-    "tiles": 4769,
-    "bytes": 12706615,
-    "sha256": "ef9346c62b07bfad193bc36cf24ab31de89242e56207962c4a4f6dd9deb346cc",
+    "tiles": 51332,
+    "bytes": 86622117,
+    "sha256": "720eb6d8dee46e77717b084294eee8e6b2fbf0612d46ab90aae543d1acce513d",
     "license": "Open Database License (ODbL); OpenStreetMap contributors; Protomaps"
+  },
+  "satelliteArchive": {
+    "path": "sentinel2-butuan-davao.pmtiles",
+    "source": "https://tiles.maps.eox.at/wms",
+    "sourceLayer": "s2cloudless_3857",
+    "capturePeriod": "2016-2017",
+    "bounds": [124.1, 6.85, 126, 9.23],
+    "minZoom": 6,
+    "maxZoom": 13,
+    "tiles": 3372,
+    "bytes": 31197002,
+    "sha256": "ca85f10875b5dadf0db02e00654147052ce3acc976c121bae476011b44d2954a",
+    "license": "CC BY 4.0"
+  },
+  "fieldSatelliteArchive": {
+    "path": "sentinel2-field-test.pmtiles",
+    "source": "https://maps.eox.at/",
+    "sourceLayer": "s2cloudless_3857",
+    "capturePeriod": "2016-2017",
+    "bounds": [124.724, 8.287, 124.906, 8.467],
+    "minZoom": 11,
+    "maxZoom": 14,
+    "groundResolutionM": 10,
+    "tiles": 119,
+    "bytes": 1108935,
+    "sha256": "fcb4815cf8f51614eae66d917d5c0dfb3d804e1138f46bca3bdef00c30a5a57d",
+    "license": "CC BY 4.0"
   }
 }

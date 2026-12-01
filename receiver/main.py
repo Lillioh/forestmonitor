@@ -54,13 +54,15 @@ SERVER_OPTIONS = {
 
 
 def main():
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
     with open(os.environ['RECEIVER_NODES_FILE'], encoding='utf-8') as file:
         nodes = json.load(file)
     config = {'nodes': nodes, 'url': os.environ['WEBSITE_LOCATION_URL'], 'ingest_token': os.environ['WEBSITE_API_TOKEN'],
               'database': os.environ['RECEIVER_DATABASE'], 'capacity': int(os.getenv('RECEIVER_CAPACITY', '100000')),
               'receipt_seconds': int(os.getenv('RECEIVER_RECEIPT_SECONDS', '604800')),
               'threshold': float(os.getenv('RECEIVER_THRESHOLD', str(THRESHOLD))),
-              'gps_clock_sync': os.getenv('RECEIVER_GPS_CLOCK_SYNC', '1').strip().lower() not in ('0', 'false', 'no', '')}
+              'gps_clock_sync': os.getenv('RECEIVER_GPS_CLOCK_SYNC', '1').strip().lower() not in ('0', 'false', 'no', ''),
+              'wav_dir': os.getenv('RECEIVER_WAV_DIR', '').strip() or None}
     classifier = Classifier(os.environ['RECEIVER_MODEL'])
     try:
         classifier.warmup()

@@ -2,7 +2,7 @@ import type { FeatureCollection, Point, Polygon } from "geojson";
 import type { Alert, SensorNode } from "@/lib/types";
 
 export function mapFeatures(sensors: SensorNode[], alerts: Alert[]) {
-  const active = alerts.filter((alert) => alert.status === "NEW" || alert.status === "DISPATCHED");
+  const active = alerts.filter((alert) => alert.gpsSource === "gnss" && (alert.status === "NEW" || alert.status === "DISPATCHED"));
   const nodes: FeatureCollection<Point> = { type: "FeatureCollection", features: sensors.map((sensor) => ({ type: "Feature", geometry: { type: "Point", coordinates: [sensor.lng, sensor.lat] }, properties: { id: sensor.id, name: sensor.name, status: sensor.status } })) };
   const detections: FeatureCollection<Point> = { type: "FeatureCollection", features: active.map((alert) => ({ type: "Feature", geometry: { type: "Point", coordinates: [alert.lng, alert.lat] }, properties: { id: alert.id, code: alert.code, simulated: alert.source === "SIMULATION" } })) };
   const areas: FeatureCollection<Polygon> = { type: "FeatureCollection", features: active.flatMap((alert) => {

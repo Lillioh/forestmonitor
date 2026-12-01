@@ -1,6 +1,6 @@
 # Wi-Fi receiver
 
-The receiver accepts the ESP32's existing `/location` and `/upload` requests, classifies audio synchronously, and durably queues results for the local app. It never exposes recordings; PCM is discarded after classification, and the old `/listen` and `/nodes` routes are unavailable. GPS-only updates work without a model. Audio returns 503 until the compatible float32 model is installed. The model has not been supplied or accuracy validated.
+The receiver accepts the ESP32's existing `/location` and `/upload` requests, classifies audio synchronously, and durably queues results for the local app. It never exposes recordings over HTTP, and the old `/listen` and `/nodes` routes are unavailable; PCM is discarded after classification unless `RECEIVER_WAV_DIR` is explicitly set to archive accepted clips locally on the Pi as 22,050 Hz 16-bit mono `.wav` files (88,244 bytes each). GPS-only updates work without a model. Audio returns 503 until the compatible float32 model is installed. The model has not been supplied or accuracy validated.
 
 ## Setup on a Raspberry Pi (64-bit Linux, Python 3.11 through 3.13)
 
@@ -33,6 +33,7 @@ Each device must persist a strictly increasing positive decimal counter (1 throu
 POST /location
 Authorization: Bearer <node_A secret>
 X-Event-ID: 1
+X-GPS-Source: gnss
 Content-Type: application/json
 
 {"node_id":"node_A","gps_fix":true,"latitude":8.46,"longitude":124.7}
@@ -46,6 +47,7 @@ Authorization: Bearer <node_A secret>
 X-Event-ID: 2
 X-Node-ID: node_A
 X-GPS-Fix: 1
+X-GPS-Source: gnss
 X-GPS-Lat: 8.46
 X-GPS-Lng: 124.7
 X-Sample-Rate: 22050
@@ -55,7 +57,9 @@ Content-Length: 88200
 <2 seconds of mono signed 16-bit little-endian PCM at 22050 Hz>
 ```
 
-Use `X-GPS-Fix: 0` when there is no fix. Success includes `status`, `detected`, `chainsaw_probability`, `confidence`, and `result`. No filename is returned because recordings are not retained.
+Use `X-GPS-Fix: 0` when there is no fix. Add `X-GPS-Source: gnss` to GPS and audio uploads only when the coordinates come from a valid module fix. The dashboard keeps records from older firmware and plots positions from live GPS reports.
+
+The ESP32 attempts its first `/location` report when it connects to Wi-Fi. Further attempts are five minutes apart. Triggered audio clips upload when captured and include the timing and GPS metadata available at capture. The Serial Monitor reports which I2S channel supplied each clip.
 
 ## Verify ESP32 capture timing
 
@@ -70,6 +74,21 @@ After recording a clip, inspect the most recent stored timing rows on the Pi. Us
 ```sh
 sqlite3 -readonly data/receiver/spool.sqlite 'SELECT node_id,event_id,timing FROM audio_timing ORDER BY rowid DESC LIMIT 6;'
 ```
+
+## Optional local WAV archiving
+
+To retain accepted 2-second uploads on the Pi (for example, during bench or field verification), set `RECEIVER_WAV_DIR` in `.env.receiver.local` to an absolute directory path such as `/home/thesis2026/forestmonitor/data/receiver/wav` and restart `forest-receiver`:
+
+```sh
+mkdir -p ~/forestmonitor/data/receiver/wav
+chmod 700 ~/forestmonitor/data/receiver/wav
+# Add RECEIVER_WAV_DIR=/home/thesis2026/forestmonitor/data/receiver/wav to .env.receiver.local
+sudo systemctl restart forest-receiver
+ls -lh ~/forestmonitor/data/receiver/wav
+file ~/forestmonitor/data/receiver/wav/*.wav
+```
+
+Each accepted `/upload` writes `<NODE-ID>_<YYYYMMDDTHHMMSSZ>_event<NNNN>.wav` atomically (`88,244` bytes: 44-byte RIFF/WAVE header + 88,200 bytes of 22,050 Hz signed 16-bit mono PCM). Leave `RECEIVER_WAV_DIR` unset or blank in normal unattended operation so raw audio is discarded after classification.
 
 ## Queue retention and recovery
 

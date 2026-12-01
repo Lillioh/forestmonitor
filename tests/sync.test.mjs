@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { getDatabase, transaction } from "../lib/server/database.mjs";
 import { createAccount } from "../lib/server/accounts.mjs";
 import { initializeMonitoring, addTeam, removeTeam, saveSettings } from "../lib/server/monitoring.mjs";
+import { ingestObservation } from "../lib/server/ingestion.mjs";
 import { nextBatch, localSyncStatus, migrateSync } from "../lib/server/sync/local.mjs";
 import { syncOnce } from "../lib/server/sync/worker.mjs";
 import { acceptBatch, validateBatch } from "../lib/server/sync/protocol.mjs";
@@ -15,7 +16,7 @@ import { acceptBatch, validateBatch } from "../lib/server/sync/protocol.mjs";
 const directory = mkdtempSync(join(tmpdir(), "forest-monitor-sync-"));
 process.env.FOREST_DATABASE_PATH = join(directory, "sync.sqlite");
 delete process.env.FOREST_SYNC_URL; delete process.env.FOREST_SYNC_TOKEN;
-const defaults = { sensors: [{ id: "NODE-01", name: "Node 1", lat: 8.46, lng: 124.7 }], teams: [], settings: { outpostName: "Test outpost", location: "Test forest" } };
+const settings = { outpostName: "Test outpost", location: "Test forest" };
 const deviceId = "cd5ee533-2afc-4d0d-9818-dfc6f99a9f63";
 const envelope = (events = [], afterSeq = 0) => ({ version: 1, deviceId, afterSeq, events });
 const event = (seq, operation = "upsert") => ({ seq, entity: "team", id: "alpha", operation, payload: operation === "delete" ? null : { id: "alpha", name: "Alpha" } });
@@ -34,10 +35,11 @@ after(() => {
 
 test("migration establishes one persistent identity and queues telemetry without account credentials", async () => {
   const account = await createAccount({ username: "syncadmin", name: "Admin", password: "Sync account test password", role: "admin" });
-  initializeMonitoring(defaults);
+  initializeMonitoring(settings);
+  ingestObservation({ version: 1, receiver_id: deviceId, sequence: 1, event_id: "1", node_id: "NODE-01",
+    received_at: Date.now(), gps: { fix: true, source: "gnss", latitude: 8.46, longitude: 124.7 }, kind: "location" });
   const db = getDatabase(); const initial = nextBatch(db);
-  assert.equal(initial.events.length, 2);
-  assert.deepEqual(initial.events.map((e) => e.entity).sort(), ["sensor", "settings"]);
+  assert.deepEqual(initial.events.map((e) => e.entity).sort(), ["node_event", "sensor", "settings"]);
   assert.ok(!JSON.stringify(initial).includes("password"));
   migrateSync(db);
   assert.equal(nextBatch(db).deviceId, initial.deviceId);
@@ -63,7 +65,7 @@ test("upgrading an existing version-one database bootstraps records once and cap
   try {
     db.exec("CREATE TABLE incidents(id INTEGER PRIMARY KEY, payload TEXT); CREATE TABLE sensors(id TEXT PRIMARY KEY,payload TEXT); CREATE TABLE teams(id TEXT PRIMARY KEY,payload TEXT); CREATE TABLE node_events(id TEXT PRIMARY KEY,payload TEXT); CREATE TABLE configuration(key TEXT PRIMARY KEY,value TEXT); PRAGMA user_version=1;");
     for (const [table, id] of [["incidents", 1], ["sensors", "node"], ["teams", "team"], ["node_events", "event"]]) db.prepare(`INSERT INTO ${table}(id,payload) VALUES (?,?)`).run(id, JSON.stringify({ id: String(id) }));
-    db.prepare("INSERT INTO configuration(key,value) VALUES ('settings',?)").run(JSON.stringify(defaults.settings));
+    db.prepare("INSERT INTO configuration(key,value) VALUES ('settings',?)").run(JSON.stringify(settings));
     migrateSync(db); const initial = nextBatch(db); assert.equal(initial.events.length, 5);
     migrateSync(db); assert.equal(nextBatch(db).events.length, 5); assert.equal(nextBatch(db).deviceId, initial.deviceId);
     let staleObservation = true;

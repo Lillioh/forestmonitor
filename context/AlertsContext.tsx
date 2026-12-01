@@ -17,7 +17,6 @@ interface AlertsContextValue extends MonitoringState {
   addTeam: (name: string) => Promise<boolean>;
   removeTeam: (id: string) => Promise<boolean>;
   saveSettings: (settings: MonitoringSettings) => Promise<boolean>;
-  triggerDetection: () => Promise<boolean>;
 }
 
 const AlertsContext = createContext<AlertsContextValue | null>(null);
@@ -82,7 +81,6 @@ export function AlertsProvider({ children, initialState, user }: { children: Rea
     markFalsePositive: (id) => incidentAction(id, "false-positive"),
     escalate: (id) => incidentAction(id, "escalate"),
     assignTeam: (id, teamId) => incidentAction(id, "assign", teamId),
-    triggerDetection: () => mutate("/api/alerts", "POST"),
     addTeam: (name) => mutate("/api/teams", "POST", { name }),
     removeTeam: (id) => mutate(`/api/teams/${encodeURIComponent(id)}`, "DELETE"),
     saveSettings: (settings) => mutate("/api/settings", "PATCH", settings),

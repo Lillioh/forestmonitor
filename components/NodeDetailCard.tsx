@@ -30,7 +30,7 @@ export default function NodeDetailCard({
             {node.lat.toFixed(4)}° N, {node.lng.toFixed(4)}° E
           </p>
           <p className="text-[10px] text-[var(--text-muted)]">
-            {node.gpsFix === true ? "Reported GPS fix" : node.lastGpsAt ? "Last known GPS position; no current fix" : "Configured node position; GPS not available"}
+            {node.lastGpsAt ? "Last reported GPS position" : "Configured node position"}
           </p>
         </div>
 
@@ -75,29 +75,27 @@ export default function NodeDetailCard({
         Deployed: {node.deployed}
       </p>
 
-      <div className="mt-4 space-y-2.5">
-        <div className="flex items-center gap-2">
-          <span
-            className="
-              w-24 shrink-0
-              text-[10px]
-              text-[var(--text-muted)]
-            "
-          >
-            Last Sync
-          </span>
-
-          <span
-            className="
-              text-[10px]
-              text-[var(--text)]
-            "
-          >
-            {node.lastSyncAt ? formatRelativeTime(node.lastSyncAt, now) : "No telemetry received"}
-          </span>
-        </div>
-      </div>
-      {node.lastClassification && <p className="mt-3 text-[10px] text-[var(--text-muted)]">Latest audio: {node.lastClassification.detected ? "chainsaw detected" : "NOT CHAINSAW"} · {(node.lastClassification.probability * 100).toFixed(1)}% chainsaw score</p>}
+      <dl className="mt-4 grid grid-cols-[6rem_1fr] gap-x-2 gap-y-2.5 text-[10px]">
+        <dt className="text-[var(--text-muted)]">Last contact</dt>
+        <dd className="text-[var(--text)]">
+          {node.lastSyncAt ? formatRelativeTime(node.lastSyncAt, now) : "No telemetry received"}
+        </dd>
+        <dt className="text-[var(--text-muted)]">Last GPS fix</dt>
+        <dd className="text-[var(--text)]">
+          {node.lastGpsAt ? formatRelativeTime(node.lastGpsAt, now) : "Waiting for GPS fix"}
+        </dd>
+        <dt className="text-[var(--text-muted)]">Latest audio</dt>
+        <dd className="text-[var(--text)]">
+          {node.lastClassification ? (
+            <>
+              {node.lastClassification.detected ? "Chainsaw detected" : "NOT CHAINSAW"} · {(node.lastClassification.probability * 100).toFixed(1)}% chainsaw score
+              <span className="block text-[var(--text-muted)]">
+                {formatRelativeTime(node.lastClassification.receivedAt, now)}
+              </span>
+            </>
+          ) : "No clip classified yet"}
+        </dd>
+      </dl>
     </div>
   );
 }

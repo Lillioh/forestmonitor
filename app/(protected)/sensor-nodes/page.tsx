@@ -1,7 +1,6 @@
 "use client";
 
 import NodeDetailCard from "@/components/NodeDetailCard";
-import MeshTopology from "@/components/MeshTopology";
 import { useAlerts } from "@/context/AlertsContext";
 import { formatRelativeTime } from "@/lib/format";
 import { useNow } from "@/lib/use-now";
@@ -35,6 +34,9 @@ export default function SensorNodesPage() {
       </p>
 
       <div className="mb-5 grid grid-cols-1 gap-4 lg:grid-cols-3">
+        {sensors.length === 0 && (
+          <p className="text-xs text-[var(--text-muted)]">Waiting for the first GPS fix from a sensor node.</p>
+        )}
         {sensors.map((node) => (
           <NodeDetailCard
             key={node.id}
@@ -42,10 +44,6 @@ export default function SensorNodesPage() {
             now={now}
           />
         ))}
-      </div>
-
-      <div className="mb-5">
-        <MeshTopology />
       </div>
 
       <div

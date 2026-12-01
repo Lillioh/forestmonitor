@@ -9,6 +9,7 @@ import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { createAccount } from "../lib/server/accounts.mjs";
 import { getDatabase } from "../lib/server/database.mjs";
+import { ingestObservation } from "../lib/server/ingestion.mjs";
 
 const directory = mkdtempSync(join(tmpdir(), "forest-monitor-http-"));
 process.env.FOREST_DATABASE_PATH = join(directory, "outpost.sqlite");
@@ -17,7 +18,7 @@ let child;
 let logs = "";
 let base;
 
-async function start(simulation) {
+async function start() {
   const probe = createServer();
   probe.listen(0, "127.0.0.1");
   await once(probe, "listening");
@@ -26,7 +27,7 @@ async function start(simulation) {
   base = `http://127.0.0.1:${port}`;
   logs = "";
   child = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(port)], {
-    cwd: process.cwd(), env: { ...process.env, FOREST_SIMULATION_ENABLED: String(simulation), FOREST_COOKIE_SECURE: "false", NEXT_TELEMETRY_DISABLED: "1" }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+    cwd: process.cwd(), env: { ...process.env, FOREST_COOKIE_SECURE: "false", NEXT_TELEMETRY_DISABLED: "1" }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
   });
   child.stdout.on("data", (chunk) => { logs += chunk; });
   child.stderr.on("data", (chunk) => { logs += chunk; });
@@ -70,7 +71,7 @@ async function login(username) {
 try {
   await createAccount({ username: "admin", password, name: "Test Admin", role: "admin" });
   await createAccount({ username: "operator", password, name: "Test Operator", role: "operator" });
-  await start(true);
+  await start();
   const landing = await (await request("/")).text();
   assert.ok(landing.includes("Sign in to outpost"));
   assert.ok(!landing.includes("Continue with Google"));
@@ -86,9 +87,12 @@ try {
   assert.match(initialResponse.headers.get("cache-control"), /no-store/);
   const initial = await initialResponse.json();
   assert.equal(initial.alerts.length, 0);
-  assert.equal(initial.sensors.length, 3);
-  assert.ok(initial.sensors.every((n) => n.status === "OFFLINE"));
-  assert.equal((await request("/api/alerts", { cookie: operatorCookie, method: "POST", body: {} })).status, 403);
+  assert.deepEqual(initial.sensors, []);
+  assert.deepEqual(initial.teams, []);
+  assert.equal((await request("/api/alerts", { cookie: adminCookie, method: "POST", body: {} })).status, 404);
+  const emptyNodes = await (await request("/sensor-nodes", { cookie: adminCookie })).text();
+  assert.ok(emptyNodes.includes("Waiting for the first GPS fix"));
+  assert.ok(!emptyNodes.includes("LoRa Mesh Topology"));
   assert.equal((await request("/api/settings", { cookie: operatorCookie, method: "PATCH", body: {} })).status, 403);
   assert.equal((await request("/api/teams", { cookie: operatorCookie, method: "POST", body: { name: "Unauthorized" } })).status, 403);
   assert.equal((await request("/api/settings", { cookie: adminCookie, method: "PATCH", body: { outpostName: "Persisted Outpost", location: "Offline forest" } })).status, 200);
@@ -99,12 +103,16 @@ try {
   assert.equal(added.status, 201);
   const team = (await added.json()).team;
   assert.equal((await request(`/api/teams/${team.id}`, { cookie: adminCookie, method: "DELETE", body: {} })).status, 200);
-  const detection = await request("/api/alerts", { cookie: adminCookie, method: "POST", body: {} });
-  assert.equal(detection.status, 201);
-  const incident = (await detection.json()).alert;
-  assert.equal(incident.source, "SIMULATION");
+  const patrol = (await (await request("/api/teams", { cookie: adminCookie, method: "POST", body: { name: "Assigned patrol" } })).json()).team;
+  const { alert_id: id } = ingestObservation({
+    version: 1, receiver_id: "11111111-2222-4333-8444-555555555555", sequence: 1, event_id: "1", node_id: "NODE-01",
+    received_at: Date.now(), gps: { fix: true, source: "gnss", latitude: 8.46, longitude: 124.7 }, kind: "audio",
+    classification: { probability: 0.95, threshold: 0.9, detected: true, model_sha256: "a".repeat(64) },
+  });
+  const incident = (await (await request("/api/state", { cookie: adminCookie })).json()).alerts.find((alert) => alert.id === id);
+  assert.equal(incident.source, "SENSOR");
   assert.equal((await request(`/api/alerts/${incident.id}`, { cookie: operatorCookie, method: "PATCH", body: { action: "dispatch", teamId: "missing" } })).status, 409);
-  assert.equal((await request(`/api/alerts/${incident.id}`, { cookie: operatorCookie, method: "PATCH", body: { action: "dispatch", teamId: "qrt-a" } })).status, 200);
+  assert.equal((await request(`/api/alerts/${incident.id}`, { cookie: operatorCookie, method: "PATCH", body: { action: "dispatch", teamId: patrol.id } })).status, 200);
   assert.equal((await request(`/api/alerts/${incident.id}`, { cookie: operatorCookie, method: "PATCH", body: { action: "resolve" } })).status, 200);
   const details = await request(`/incidents/${incident.id}`, { cookie: adminCookie });
   assert.equal(details.status, 200);
@@ -116,16 +124,15 @@ try {
   assert.equal((await request("/api/state", { cookie: adminCookie })).status, 401);
 
   await stop();
-  await start(false);
+  await start();
   const restored = await (await request("/api/state", { cookie: operatorCookie })).json();
   assert.equal(restored.settings.outpostName, "Persisted Outpost");
   assert.equal(restored.alerts.length, 1);
   assert.equal(restored.alerts[0].status, "RESOLVED");
-  assert.equal(restored.simulationEnabled, false);
   adminCookie = await login("admin");
-  assert.equal((await request("/api/alerts", { cookie: adminCookie, method: "POST", body: {} })).status, 403);
+  assert.equal((await request("/api/alerts", { cookie: adminCookie, method: "POST", body: {} })).status, 404);
   assert.ok(!logs.includes("Error:"), logs);
-  console.log("Production HTTP checks passed: local login/logout, CSRF, roles, validation, persistent shared records, incident routes, server restart, and simulation disabled by default.");
+  console.log("Production HTTP checks passed: local login/logout, CSRF, roles, an empty initial dashboard, real incident routes, and persistence across restart.");
 } catch (error) {
   console.error(error);
   console.error(logs);

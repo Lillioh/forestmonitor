@@ -8,7 +8,7 @@ import { formatCoords } from "@/lib/format";
 // It is explicitly not a geographic basemap or a navigation map.
 export default function CoordinateMap() {
   const { sensors, alerts } = useAlerts();
-  const active = alerts.filter((a) => a.status === "NEW" || a.status === "DISPATCHED");
+  const active = alerts.filter((a) => a.gpsSource === "gnss" && (a.status === "NEW" || a.status === "DISPATCHED"));
   const points = [...sensors, ...active];
   const meanLat = sensors.reduce((sum, n) => sum + n.lat, 0) / Math.max(1, sensors.length);
   const meanLng = sensors.reduce((sum, n) => sum + n.lng, 0) / Math.max(1, sensors.length);
@@ -28,7 +28,7 @@ export default function CoordinateMap() {
       </div>
       <svg viewBox="0 0 720 500" role="img" aria-labelledby="local-map-title local-map-description" className="max-h-[560px] w-full bg-[var(--panel)]">
         <title id="local-map-title">Sensor positions and active acoustic detections</title>
-        <desc id="local-map-description">A locally rendered coordinate plot with three sensor nodes, their detection triangle, and active incidents. Terrain and roads are not shown.</desc>
+        <desc id="local-map-description">A locally rendered coordinate plot of reported sensor positions and active incidents.</desc>
         <defs><pattern id="local-grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M 40 0 L 0 0 0 40" fill="none" stroke="var(--border)" strokeWidth="1" /></pattern></defs>
         <rect width="720" height="500" fill="url(#local-grid)" />
         <polygon points={sensorPoints.map((p) => `${p.x},${p.y}`).join(" ")} fill="var(--status-online)" fillOpacity="0.08" stroke="var(--status-online)" strokeDasharray="6 5" strokeWidth="2" />
@@ -43,7 +43,7 @@ export default function CoordinateMap() {
           return <a key={alert.id} href={`/incidents/${alert.id}`} aria-label={`Open ${alert.code}: ${alert.classification}`}><title>{alert.code} · {alert.classification} · {alert.confidence}% confidence{alert.locationBasis ? " · Reporting node position" : ""}{alert.source === "SIMULATION" ? " · SIMULATED" : ""}</title>{alert.radiusM !== null && <circle cx={p.x} cy={p.y} r={Math.max(5, alert.radiusM * scale)} fill="#e95b47" fillOpacity="0.15" stroke="#e95b47" />}<circle cx={p.x} cy={p.y} r="5" fill="#e95b47" /><text x={p.x + 9} y={p.y - 8} fill="var(--text)" fontSize="10">#{alert.id}</text></a>;
         })}
       </svg>
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[10px] text-[var(--text-muted)]"><span>{active.length} active detections · {sensors.length} configured sensors</span><Link href="/alerts" className="text-[var(--accent)] hover:underline">Open alert log</Link></div>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[10px] text-[var(--text-muted)]"><span>{active.length} active detections · {sensors.length} sensors with GPS positions</span><Link href="/alerts" className="text-[var(--accent)] hover:underline">Open alert log</Link></div>
     </div>
   );
 }

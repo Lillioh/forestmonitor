@@ -36,9 +36,6 @@ export default function IncidentFeed() {
     alerts,
     dispatchAlert,
     markResolved,
-    triggerDetection,
-    simulationEnabled,
-    user,
     readOnly,
   } = useAlerts();
 
@@ -87,22 +84,6 @@ export default function IncidentFeed() {
           </h2>
 
           <div className="flex items-center gap-1.5">
-            {simulationEnabled && user.role === "admin" && <button
-              type="button"
-              onClick={triggerDetection}
-              title="Manually simulate a new sensor detection (stand-in for the LoRa/Raspberry Pi feed, not yet connected)"
-              className="
-                rounded border border-[var(--border)]
-                px-2 py-1 text-[9px]
-                text-[var(--text-muted)]
-                transition
-                hover:bg-[var(--card)]
-                hover:text-[var(--text)]
-              "
-            >
-              + Simulate Ping
-            </button>}
-
             {visibleAlerts.length > 0 && (
               <button
                 type="button"

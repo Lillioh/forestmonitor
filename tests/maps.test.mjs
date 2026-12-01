@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from "nod
 import { resolve, join, sep, basename } from "node:path";
 import { gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
-import { PMTiles, zxyToTileId } from "pmtiles";
+import { PMTiles, TileType, zxyToTileId } from "pmtiles";
 import { VectorTile } from "@mapbox/vector-tile";
 import { PbfReader } from "pbf";
 import { validateStyleMin } from "@maplibre/maplibre-gl-style-spec";
@@ -25,7 +25,13 @@ const synthetic = createRegionalArchive([
 ], { version: "test", vector_layers: ["earth", "roads", "water"].map((id) => ({ id })) }, [-180, -85, 180, 85], 1, 1);
 const path = join(directory, "test.pmtiles");
 writeFileSync(path, synthetic);
-function source(bytes) { return { getKey: () => "test-" + createHash("sha256").update(bytes).digest("hex"), getBytes: async (offset, length) => ({ data: Uint8Array.from(bytes.subarray(offset, offset + length)).buffer }) }; }
+function source(bytes) {
+  const key = "test-" + createHash("sha256").update(bytes).digest("hex");
+  return {
+    getKey: () => key,
+    getBytes: async (offset, length) => ({ data: Uint8Array.from(bytes.subarray(offset, offset + length)).buffer }),
+  };
+}
 after(() => {
   if (originalArchive === undefined) delete process.env.FOREST_MAP_ARCHIVE; else process.env.FOREST_MAP_ARCHIVE = originalArchive;
   const absolute = resolve(directory);
@@ -101,9 +107,9 @@ test("extractor enforces regional budgets and rejects a source that ignores rang
   assert.equal(requests, 1, "reject oversized areas before downloading any tiles");
 });
 
-test("bundled map and glyph/sprite assets match their pinned hashes and cover configured sensor tiles", async () => {
+test("bundled map assets match their pinned hashes and cover the outpost, Butuan and Davao", async () => {
   const manifest = JSON.parse(readFileSync(new URL("../public/maps/asset-manifest.json", import.meta.url)));
-  for (const asset of [...manifest.assets, ...(manifest.worker ? [manifest.worker] : []), manifest.archive]) {
+  for (const asset of [...manifest.assets, ...(manifest.worker ? [manifest.worker] : []), manifest.archive, manifest.satelliteArchive, manifest.fieldSatelliteArchive]) {
     const bytes = readFileSync(new URL("../public/maps/" + asset.path, import.meta.url));
     assert.equal(bytes.length, asset.bytes, asset.path);
     assert.equal(createHash("sha256").update(bytes).digest("hex"), asset.sha256, asset.path);
@@ -111,13 +117,51 @@ test("bundled map and glyph/sprite assets match their pinned hashes and cover co
   const archive = new PMTiles(source(readFileSync(new URL("../public/maps/" + manifest.archive.path, import.meta.url))));
   const metadata = await archive.getMetadata();
   assert.equal(metadata.version, "4.15.2");
-  const x = Math.floor((124.7012 + 180) / 360 * 2 ** 15);
-  const y = Math.floor((1 - Math.asinh(Math.tan(8.4598 * Math.PI / 180)) / Math.PI) / 2 * 2 ** 15);
-  const tile = await archive.getZxy(15, x, y);
-  assert.ok(tile?.data.byteLength > 0);
-  const decoded = new VectorTile(new PbfReader(new Uint8Array(tile.data)));
-  assert.ok(decoded.layers.roads?.length > 0);
-  assert.ok(decoded.layers.earth?.length > 0);
+  const header = await archive.getHeader();
+  assert.deepEqual([header.minLon, header.minLat, header.maxLon, header.maxLat], manifest.archive.bounds);
+  assert.equal(header.numAddressedTiles, manifest.archive.tiles);
+  assert.equal(header.minZoom, 6);
+  assert.equal(header.maxZoom, 15);
+
+  const satellite = new PMTiles(source(readFileSync(new URL("../public/maps/" + manifest.satelliteArchive.path, import.meta.url))));
+  const imagery = await satellite.getHeader();
+  assert.equal(imagery.tileType, TileType.Jpeg);
+  assert.deepEqual([imagery.minLon, imagery.minLat, imagery.maxLon, imagery.maxLat], manifest.archive.bounds);
+  assert.equal(imagery.numAddressedTiles, manifest.satelliteArchive.tiles);
+  assert.equal(imagery.minZoom, 6);
+  assert.equal(imagery.maxZoom, 13);
+  assert.equal((await satellite.getMetadata()).capture_period, manifest.satelliteArchive.capturePeriod);
+
+  const locations = [
+    ["Iligan", 124.245, 8.228],
+    ["Cagayan de Oro", 124.645, 8.477],
+    ["Mapawa–Malasag", 124.7012, 8.4598],
+    ["Butuan", 125.5432, 8.948],
+    ["Davao City", 125.613, 7.073],
+  ];
+  function tileAt(archive, zoom, longitude, latitude) {
+    const tilesPerAxis = 2 ** zoom;
+    const x = Math.floor((longitude + 180) / 360 * tilesPerAxis);
+    const y = Math.floor((1 - Math.asinh(Math.tan(latitude * Math.PI / 180)) / Math.PI) / 2 * tilesPerAxis);
+    return archive.getZxy(zoom, x, y);
+  }
+  for (const [name, longitude, latitude] of locations) {
+    const tile = await tileAt(archive, 15, longitude, latitude);
+    assert.ok(tile?.data.byteLength > 0, `${name} has a zoom 15 tile`);
+    const { layers } = new VectorTile(new PbfReader(new Uint8Array(tile.data)));
+    assert.ok(layers.roads?.length > 0, `${name} has streets`);
+    assert.ok(layers.earth?.length > 0, `${name} has land`);
+    const image = await tileAt(satellite, 13, longitude, latitude);
+    assert.deepEqual([...new Uint8Array(image?.data ?? []).slice(0, 3)], [255, 216, 255], `${name} has satellite imagery`);
+  }
+
+  const field = new PMTiles(source(readFileSync(new URL("../public/maps/" + manifest.fieldSatelliteArchive.path, import.meta.url))));
+  const fieldHeader = await field.getHeader();
+  assert.equal(fieldHeader.tileType, TileType.Jpeg);
+  assert.equal(fieldHeader.maxZoom, 14);
+  assert.deepEqual([fieldHeader.minLon, fieldHeader.minLat, fieldHeader.maxLon, fieldHeader.maxLat], manifest.fieldSatelliteArchive.bounds);
+  const center = await tileAt(field, 14, 124.815, 8.377);
+  assert.deepEqual([...new Uint8Array(center?.data ?? []).slice(0, 3)], [255, 216, 255]);
 });
 
 test("both map themes validate and request only local renderer resources", () => {
@@ -134,6 +178,38 @@ test("both map themes validate and request only local renderer resources", () =>
       const fonts = new Set(style.layers.flatMap((layer) => fontNames(layer.layout?.["text-font"])));
       assert.equal(fonts.size, 3);
       for (const font of fonts) assert.ok(["Noto Sans Regular", "Noto Sans Medium", "Noto Sans Italic"].includes(font), font);
+    }
+  } finally { delete globalThis.window; }
+});
+
+test("satellite styles use local raster imagery with place labels above it in both themes", () => {
+  globalThis.window = { location: { origin: "http://outpost.local" } };
+  try {
+    for (const dark of [false, true]) {
+      const style = offlineStyle("http://outpost.local/api/maps/archive", dark, "http://outpost.local/api/maps/satellite");
+      assert.deepEqual(validateStyleMin(style), []);
+      assert.equal(style.sources.satellite.type, "raster");
+      assert.equal(style.sources.satellite.url, "pmtiles://http://outpost.local/api/maps/satellite");
+      assert.equal(style.layers[1].source, "satellite");
+      assert.ok(style.layers.slice(2).some((layer) => layer.type === "symbol" && layer["source-layer"] === "places"));
+      assert.ok(style.layers.slice(2).every((layer) => layer.type === "symbol"));
+    }
+  } finally { delete globalThis.window; }
+});
+
+test("the test area shows native imagery before switching to vector street detail", () => {
+  globalThis.window = { location: { origin: "http://outpost.local" } };
+  try {
+    for (const dark of [false, true]) {
+      const fieldUrl = "http://outpost.local/api/maps/satellite/field";
+      const style = offlineStyle("http://outpost.local/api/maps/archive", dark, "http://outpost.local/api/maps/satellite", { url: fieldUrl, maxZoom: 14 });
+      assert.deepEqual(validateStyleMin(style), []);
+      assert.equal(style.sources.field.url, `pmtiles://${fieldUrl}`);
+      const field = style.layers.find((layer) => layer.id === "field-imagery");
+      assert.equal(field.maxzoom, 15);
+      const streets = style.layers.filter((layer) => layer.id.startsWith("street-") && layer["source-layer"] === "roads");
+      assert.ok(streets.length);
+      assert.ok(streets.every((layer) => layer.minzoom >= field.maxzoom));
     }
   } finally { delete globalThis.window; }
 });

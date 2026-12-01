@@ -1,6 +1,6 @@
 Regional basemap: OpenStreetMap contributors, packaged by Protomaps.
-Source: https://build.protomaps.com/20261026.pmtiles
-OSM data timestamp: 2026-10-26T04:00:00Z
+Source: https://build.protomaps.com/20261129.pmtiles
+OSM data timestamp: 2026-11-29T04:00:00Z
 Protomaps schema: 4.15.2
 Bounds and SHA-256: asset-manifest.json
 
@@ -13,5 +13,11 @@ Noto Sans glyphs: SIL Open Font License 1.1; see FONT-LICENSE.txt.
 Sprite icons derived from tangrams/icons: MIT; see SPRITE-LICENSE.txt.
 https://github.com/protomaps/basemaps-assets
 
-This is a regional vector basemap. It does not contain live sensor positions,
-private incident records, satellite imagery, routing, or elevation terrain.
+Regional satellite basemap: EOxCloudless by EOX IT Services GmbH
+(contains modified Copernicus Sentinel data 2016 & 2017).
+https://cloudless.eox.at/
+License: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+The Forest Monitor archives crop and resample the original imagery into
+256-pixel JPEG tiles. The field test archive adds native 10 m imagery near
+the ESP32 test site. Bounds and SHA-256: asset-manifest.json.

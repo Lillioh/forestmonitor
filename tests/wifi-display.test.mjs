@@ -5,13 +5,14 @@ import { incidentPositionLabel } from "../lib/format.ts";
 import { alertFeedKey, filterVisibleFeedAlerts, parseClearedFeedKeys } from "../lib/incident-feed.ts";
 
 test("recording-node incidents have a map marker without a fabricated accuracy circle", () => {
-  const incident = { id: "001", code: "INC-2026-0001", status: "NEW", lat: 8.46, lng: 124.7, radiusM: null, source: "SENSOR", locationBasis: "node_gps" };
+  const incident = { id: "001", code: "INC-2026-0001", status: "NEW", lat: 8.46, lng: 124.7, radiusM: null, source: "SENSOR", locationBasis: "node_gps", gpsSource: "gnss" };
   const features = mapFeatures([], [incident]);
   assert.equal(features.detections.features.length, 1);
   assert.deepEqual(features.detections.features[0].geometry.coordinates, [124.7, 8.46]);
   assert.equal(features.areas.features.length, 0);
-  const legacy = mapFeatures([], [{ ...incident, radiusM: 12, locationBasis: undefined, source: "SIMULATION" }]);
-  assert.equal(legacy.areas.features.length, 1);
+  const legacy = mapFeatures([], [{ ...incident, radiusM: 12, gpsSource: undefined, locationBasis: undefined, source: "SIMULATION" }]);
+  assert.equal(legacy.detections.features.length, 0);
+  assert.equal(legacy.areas.features.length, 0);
 });
 
 test("location labels distinguish a node fix, stale GPS and configured position", () => {

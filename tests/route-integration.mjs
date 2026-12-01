@@ -14,7 +14,6 @@ require("next/dist/server/node-environment");
 const { NextRequest } = require("next/server");
 const directory = mkdtempSync(join(tmpdir(), "forest-monitor-routes-"));
 process.env.FOREST_DATABASE_PATH = join(directory, "routes.sqlite");
-process.env.FOREST_SIMULATION_ENABLED = "true";
 process.env.FOREST_COOKIE_SECURE = "false";
 const password = "Isolated route test password 2026";
 const base = "http://outpost.local:3000";
@@ -63,6 +62,8 @@ try {
   assert.equal((await request("/api/state", { cookie: "forest_session=forged" })).status, 401);
   assert.equal((await request("/api/maps")).status, 401);
   assert.equal((await request("/api/maps/archive", { headers: { Range: "bytes=0-126" } })).status, 401);
+  assert.equal((await request("/api/maps/satellite", { headers: { Range: "bytes=0-126" } })).status, 401);
+  assert.equal((await request("/api/maps/satellite/field", { headers: { Range: "bytes=0-126" } })).status, 401);
   assert.equal((await request("/api/sync", { method: "POST", body: {} })).status, 404);
   for (const origin of ["http://untrusted.invalid", null]) {
     assert.equal((await request("/api/auth/login", { method: "POST", origin, body: { username: "admin", password } })).status, 403);
@@ -71,7 +72,21 @@ try {
   const adminCookie = await login("admin");
   const operatorCookie = await login("operator");
   const mapMetadata = await request("/api/maps", { cookie: operatorCookie });
-  assert.equal((await mapMetadata.json()).available, true);
+  const map = await mapMetadata.json();
+  assert.equal(map.available, true);
+  assert.equal(map.satellite.archiveUrl, "/api/maps/satellite");
+  assert.equal(map.satellite.maxZoom, 13);
+  const field = map.satellite.field;
+  assert.equal(field.archiveUrl, "/api/maps/satellite/field");
+  assert.deepEqual(field.bounds, [124.724, 8.287, 124.906, 8.467]);
+  assert.equal(field.maxZoom, 14);
+  const fieldHeader = await request(field.archiveUrl, { cookie: operatorCookie, headers: { Range: "bytes=0-126" } });
+  assert.equal(fieldHeader.status, 206);
+  assert.equal(new Uint8Array(await fieldHeader.arrayBuffer())[99], 3);
+  const satelliteHeader = await request(map.satellite.archiveUrl, { cookie: operatorCookie, headers: { Range: "bytes=0-126" } });
+  assert.equal(satelliteHeader.status, 206);
+  assert.equal(Buffer.from(await satelliteHeader.arrayBuffer()).subarray(0, 7).toString(), "PMTiles");
+  assert.equal((await request(map.satellite.archiveUrl, { cookie: operatorCookie, method: "HEAD" })).status, 200);
   const mapHeader = await request("/api/maps/archive", { cookie: operatorCookie, headers: { Range: "bytes=0-126" } });
   assert.equal(mapHeader.status, 206);
   assert.equal(Buffer.from(await mapHeader.arrayBuffer()).subarray(0, 7).toString(), "PMTiles");
@@ -84,12 +99,10 @@ try {
   assert.equal(initial.status, 200);
   assert.match(initial.headers.get("cache-control"), /no-store/);
   const initialState = await initial.json();
-  assert.equal(initialState.sensors.length, 3);
-  assert.ok(initialState.sensors.every((n) => n.status === "OFFLINE"));
+  assert.deepEqual(initialState.sensors, []);
+  assert.deepEqual(initialState.teams, []);
   assert.equal(initialState.alerts.length, 0);
-  for (const path of ["/api/alerts", "/api/teams"]) {
-    assert.equal((await request(path, { cookie: operatorCookie, method: "POST", body: {} })).status, 403);
-  }
+  assert.equal((await request("/api/teams", { cookie: operatorCookie, method: "POST", body: {} })).status, 403);
   assert.equal((await request("/api/settings", { cookie: operatorCookie, method: "PATCH", body: {} })).status, 403);
   assert.equal((await request("/api/settings", { cookie: adminCookie, method: "PATCH", body: { outpostName: "Persisted outpost", location: "Local watershed" } })).status, 200);
   assert.equal((await request("/api/settings", { cookie: adminCookie, method: "PATCH", body: { outpostName: "x".repeat(17000) } })).status, 413);
@@ -98,20 +111,7 @@ try {
   assert.equal(added.status, 201);
   const team = (await added.json()).team;
   assert.equal((await request(`/api/teams/${team.id}`, { cookie: adminCookie, method: "DELETE", body: {} })).status, 200);
-  const detection = await request("/api/alerts", { cookie: adminCookie, method: "POST", body: {} });
-  assert.equal(detection.status, 201);
-  const incident = (await detection.json()).alert;
-  assert.equal(incident.source, "SIMULATION");
-  assert.equal((await request(`/api/alerts/${incident.id}`, { cookie: operatorCookie, method: "PATCH", body: { action: "dispatch", teamId: "missing" } })).status, 409);
-  assert.equal((await request(`/api/alerts/${incident.id}`, { cookie: operatorCookie, method: "PATCH", body: { action: "dispatch", teamId: "qrt-a" } })).status, 200);
-  assert.equal((await request(`/api/alerts/${incident.id}`, { cookie: operatorCookie, method: "PATCH", body: { action: "resolve" } })).status, 200);
-  const persisted = await (await request("/api/state", { cookie: operatorCookie })).json();
-  assert.equal(persisted.alerts.length, 1);
-  assert.equal(persisted.alerts[0].status, "RESOLVED");
-  assert.equal(persisted.settings.outpostName, "Persisted outpost");
-  assert.equal((await request(`/api/teams/qrt-a`, { cookie: adminCookie, method: "DELETE", body: {} })).status, 409);
-  process.env.FOREST_SIMULATION_ENABLED = "false";
-  assert.equal((await request("/api/alerts", { cookie: adminCookie, method: "POST", body: {} })).status, 403);
+  const patrol = (await (await request("/api/teams", { cookie: adminCookie, method: "POST", body: { name: "Assigned patrol" } })).json()).team;
   const logout = await request("/api/auth/logout", { cookie: adminCookie, method: "POST", body: {} });
   assert.equal(logout.status, 200);
   assert.match(logout.headers.get("set-cookie"), /Max-Age=0/);
@@ -125,7 +125,7 @@ try {
   assert.equal((await request("/api/ingest", { method: "POST", headers: ingestHeaders, body: { excessive: "x".repeat(17000) } })).status, 413);
   const observation = {
     version: 1, receiver_id: "11111111-2222-4333-8444-555555555555", sequence: 1, event_id: "1", node_id: "NODE-01",
-    received_at: Date.now(), gps: { fix: true, latitude: 8.4602, longitude: 124.7004 }, kind: "audio",
+    received_at: Date.now(), gps: { fix: true, source: "gnss", latitude: 8.4602, longitude: 124.7004 }, kind: "audio",
     classification: { probability: 0.91, threshold: 0.9, detected: true, model_sha256: "a".repeat(64) },
   };
   const accepted = await request("/api/ingest", { method: "POST", origin: null, headers: ingestHeaders, body: observation });
@@ -138,9 +138,19 @@ try {
   assert.equal(receivedState.alerts.filter((alert) => alert.source === "SENSOR").length, 1);
   assert.equal(receivedState.alerts.find((alert) => alert.id === acknowledgement.alert_id).radiusM, null);
   assert.equal(receivedState.sensors.find((sensor) => sensor.id === "NODE-01").lat, observation.gps.latitude);
+  const incidentPath = `/api/alerts/${acknowledgement.alert_id}`;
+  assert.equal((await request(incidentPath, { cookie: operatorCookie, method: "PATCH", body: { action: "dispatch", teamId: "missing" } })).status, 409);
+  assert.equal((await request(incidentPath, { cookie: operatorCookie, method: "PATCH", body: { action: "dispatch", teamId: patrol.id } })).status, 200);
+  assert.equal((await request(incidentPath, { cookie: operatorCookie, method: "PATCH", body: { action: "resolve" } })).status, 200);
+  const persisted = await (await request("/api/state", { cookie: operatorCookie })).json();
+  assert.equal(persisted.alerts.length, 1);
+  assert.equal(persisted.alerts[0].status, "RESOLVED");
+  assert.equal(persisted.settings.outpostName, "Persisted outpost");
   process.env.FOREST_COOKIE_SECURE = "true";
   const secureLogin = await request("/api/auth/login", { method: "POST", origin: "https://outpost.local:3000", body: { username: "admin", password } });
   assert.equal(secureLogin.status, 200);
+  const secureCookie = secureLogin.headers.get("set-cookie").split(";", 1)[0];
+  assert.equal((await request(`/api/teams/${patrol.id}`, { cookie: secureCookie, method: "DELETE", body: {}, origin: "https://outpost.local:3000", serverOrigin: "https://outpost.local:3000" })).status, 409);
   assert.match(secureLogin.headers.get("set-cookie"), /; Secure/i);
   process.env.FOREST_DEPLOYMENT = "cloud";
   assert.equal((await request("/api/ingest", { method: "POST", headers: ingestHeaders, body: observation })).status, 404);
@@ -189,7 +199,7 @@ try {
     assert.match(state.sync.error, /link the Raspberry Pi/);
     assert.equal((await request("/api/maps", { cookie: cloudCookie })).status, 200);
   }
-  for (const [path, method, body] of [["/api/settings", "PATCH", {}], ["/api/teams", "POST", {}], ["/api/teams/qrt-a", "DELETE", {}], ["/api/alerts", "POST", {}], ["/api/alerts/001", "PATCH", { action: "dispatch" }]]) {
+  for (const [path, method, body] of [["/api/settings", "PATCH", {}], ["/api/teams", "POST", {}], ["/api/teams/qrt-a", "DELETE", {}], ["/api/alerts/001", "PATCH", { action: "dispatch" }]]) {
     const denied = await request(path, { method, body, cookie: cloudCookie, origin: "https://outpost.local:3000" });
     assert.equal(denied.status, 403, await denied.clone().text());
     assert.match((await denied.json()).error, /read-only/);

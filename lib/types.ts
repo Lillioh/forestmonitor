@@ -39,18 +39,17 @@ export interface Alert {
   priority: "HIGH" | "MEDIUM" | "LOW";
   source?: "SENSOR" | "SIMULATION";
   locationBasis?: "node_gps" | "node_last_known" | "node_configured";
+  gpsSource?: "gnss";
   modelSha256?: string;
   dispatchedAt?: number;
   resolvedAt?: number;
 }
 
-export type NodeRole = "Root Gateway" | "Relay" | "Endpoint";
 export type NodeStatus = "ONLINE" | "OFFLINE";
 
 export interface SensorNode {
   id: string;
   name: string;
-  role: NodeRole;
   lat: number;
   lng: number;
   signal: number | null;
@@ -62,17 +61,11 @@ export interface SensorNode {
   lastSyncAt: number;
   status: NodeStatus;
   gpsFix?: boolean;
+  gpsSource?: "gnss";
   lastGpsAt?: number;
-  configuredPosition?: { lat: number; lng: number };
   receiverId?: string;
   receiverSequence?: number;
   lastClassification?: { probability: number; threshold: number; detected: boolean; model_sha256: string; receivedAt: number };
-}
-
-export interface MeshLink {
-  from: string;
-  to: string;
-  quality: number;
 }
 
 export interface NodeEvent {
@@ -95,7 +88,6 @@ export interface MonitoringState {
   nodeEvents: NodeEvent[];
   teams: DispatchTeam[];
   settings: MonitoringSettings;
-  simulationEnabled: boolean;
   readOnly: boolean;
   deployment: "local" | "cloud";
   sync: { deviceId: string; enabled: boolean; pending: number | null; lastSyncedAt: number | null; error: string | null };

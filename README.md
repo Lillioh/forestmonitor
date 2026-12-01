@@ -33,8 +33,8 @@ Open `http://<pi-local-IP>:3000` from a phone or computer on the same Wi-Fi/Ethe
 | `FOREST_DATABASE_PATH` | `./data/forest-monitor.sqlite` | Local SQLite path, relative to the project working directory unless absolute |
 | `FOREST_DEPLOYMENT` | `local` | Use `cloud` only on Vercel with MongoDB configured |
 | `FOREST_COOKIE_SECURE` | `false` | Set `true` with HTTPS; retain `false` for a local HTTP deployment |
-| `FOREST_SIMULATION_ENABLED` | `false` | Allow admins to generate labeled test detections |
 | `FOREST_MAP_ARCHIVE` | `./public/maps/mapawa_malasag.pmtiles` | Read-only regional PMTiles archive |
+| `FOREST_SATELLITE_ARCHIVE` | `./public/maps/sentinel2-butuan-davao.pmtiles` | Regional Sentinel-2 imagery with the same coverage |
 | `FOREST_SYNC_URL` | empty | Optional HTTPS cloud receiver, e.g. `https://your-site.vercel.app/api/sync` |
 | `FOREST_SYNC_TOKEN` | empty | Per-device upload token issued by cloud setup; never a `NEXT_PUBLIC_` variable |
 
@@ -42,24 +42,36 @@ Use a trusted LAN. HTTP does not encrypt passwords in transit; use local HTTPS w
 
 ## Monitoring data
 
-- Nodes start offline at their configured positions. The [ESP32 Wi-Fi receiver](receiver/README.md) accepts authenticated GPS and audio uploads, updates node positions, and forwards positive chainsaw classifications into the incident log. Nodes become degraded after 90 seconds without an upload or when GPS has no fix, and offline after three minutes. No simulated data is generated automatically.
-- Administrator test detections are available only with `FOREST_SIMULATION_ENABLED=true`. They are persisted and clearly marked `SIMULATION`.
+- A sensor appears after its first reported GPS fix. Each ESP32 sends a location check-in every five minutes while connected. The [ESP32 Wi-Fi receiver](receiver/README.md) accepts authenticated GPS and audio uploads and keeps the last reported GPS position through coordinate-free check-ins. A node is offline after six minutes without contact.
 - Response time measures detection to first dispatch; resolution has its own timestamp. Actions and settings changes are committed transactionally and audited.
 - The incident timeline shows recorded detection, dispatch, and closure times. TDoA pair delays are displayed separately; inference-stage completion times are not assumed.
 - Dashboard clients poll the authenticated local state endpoint every five seconds and reload state after mutations. Refreshing or restarting does not discard saved records.
-- MapLibre renders a local vector basemap with roads, buildings, land cover, water, configured sensors, active incidents, and uncertainty areas. No Google scripts, remote tiles, fonts, or icons are fetched during normal operation.
-- The Wi-Fi receiver runs the supplied float32 TFLite model on the Pi; you must provide the model and validate it against labeled recordings. It does not calculate TDoA or locate a sound source. Wi-Fi incidents are marked at the reporting node's current, last-known, or configured position, with no invented accuracy radius. Raw audio is discarded after classification. LoRa ingestion and notification delivery remain separate integration work. Historical/demo waveforms are explicitly labeled demonstrations, not recorded evidence.
+- MapLibre renders offline satellite imagery with city labels, sensors, active incidents, and uncertainty areas. The browser loads map data, fonts, and icons from the outpost.
+- The Wi-Fi receiver runs a float32 TFLite model on the Pi. Supply the model and validate it against labeled recordings. The dashboard records audio results in the node event log and adds a positive result to the incident map when it has a reported GPS position for the recording node. Raw audio is discarded after classification.
 
 ## Offline geographic map
 
-The bundled map at `public/maps/mapawa_malasag.pmtiles` covers Iligan City, central Cagayan de Oro, and the Mapawa–Malasag sensor area. The file contains 4,769 addressed tiles at zooms 8–15 and uses 12,706,615 bytes. Its bounds are `124.14,7.96,124.80,8.58` (west, south, east, north). At higher zooms the renderer enlarges the existing vector tiles.
+The offline map covers Butuan City, Davao City, Iligan City, Cagayan de Oro, and the Mapawa–Malasag sensor area. Both archives have bounds of `124.10,6.85,126.00,9.23` in west, south, east, north order.
 
-The map uses the Protomaps 2026-11-18 daily archive with schema 4.15.2. Sources, sizes, and SHA-256 hashes are in `public/maps/asset-manifest.json`. Fonts, sprites, and their licenses are bundled alongside the archive. Run `npm run map:assets -- --check` to verify all bundled assets offline. To re-download the pinned fonts and icons, run `npm run map:assets` while online. The command verifies the downloads against their pinned hashes.
+`public/maps/sentinel2-butuan-davao.pmtiles` has 31,197,002 bytes of EOxCloudless imagery from Sentinel-2 observations in 2016 and 2017. It contains 3,372 addressed JPEG tiles at zoom levels 6 through 13. MapLibre enlarges the images at higher zoom levels. [EOxCloudless license and attribution](https://cloudless.eox.at/license-non-commercial)
 
-To prepare a different region while online:
+The Live Map opens on the test area around the ESP32s. The **Test area** button returns to the roughly 10 km radius around the site. `public/maps/sentinel2-field-test.pmtiles` adds native 10 m Sentinel-2 detail for that area. At closer zooms, the map displays vector streets and buildings where OpenStreetMap data is available. Sensor and incident markers appear on both views.
+
+`public/maps/mapawa_malasag.pmtiles` supplies place labels. It also supplies the full street map when a compatible imagery archive is unavailable. The file contains 51,332 addressed vector tiles at zoom levels 6 through 15 and uses 86,622,117 bytes.
+
+The map uses the Protomaps 2026-11-29 daily archive with schema 4.15.2. Sources, sizes, and SHA-256 hashes are in `public/maps/asset-manifest.json`. Fonts, sprites, and their licenses are bundled alongside the archive. Run `npm run map:assets -- --check` to verify all bundled assets offline. To re-download the pinned fonts and icons, run `npm run map:assets` while online. The command verifies the downloads against their pinned hashes.
+
+Use the [PMTiles CLI](https://docs.protomaps.com/pmtiles/cli) to recreate the regional coverage. If the daily build has expired, choose a current build with the same schema.
 
 ```sh
-npm run map:prepare -- --source https://build.protomaps.com/20261026.pmtiles --bounds 124.66,8.42,124.75,8.475 --max-zoom 15 --output data/maps/mapawa_malasag.pmtiles
+pmtiles extract https://build.protomaps.com/20261129.pmtiles data/maps/butuan-davao.pmtiles --bbox=124.10,6.85,126.00,9.23 --minzoom=6 --maxzoom=15
+pmtiles verify data/maps/butuan-davao.pmtiles
+```
+
+For a smaller custom area, use the built-in extractor while online.
+
+```sh
+npm run map:prepare -- --source https://build.protomaps.com/20261129.pmtiles --bounds 124.66,8.42,124.75,8.475 --max-zoom 15 --output data/maps/mapawa_malasag.pmtiles
 ```
 
 Then set `FOREST_MAP_ARCHIVE` to that file and restart. The extraction tool bounds work to 4,096 tiles and 256 MB and checks range support and source format. A smaller area/zoom is needed if those limits are exceeded. For a different region on Vercel, replace the bundled `public/maps/mapawa_malasag.pmtiles`, review/update its manifest, and rebuild so the function trace includes the correct archive.

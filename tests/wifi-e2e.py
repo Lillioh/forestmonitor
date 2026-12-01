@@ -95,7 +95,6 @@ class Smoke:
                     "FOREST_INGEST_TOKEN": INGEST_TOKEN,
                     "FOREST_DEPLOYMENT": "local",
                     "FOREST_COOKIE_SECURE": "false",
-                    "FOREST_SIMULATION_ENABLED": "false",
                     "NEXT_TELEMETRY_DISABLED": "1",
                     "VERCEL": "0",
                     "NODE_ENV": "production"}
@@ -203,15 +202,18 @@ class Smoke:
         with closing(sqlite3.connect(self.config["database"])) as db:
             return db.execute("SELECT count(*) FROM events WHERE delivered_at IS NULL").fetchone()[0]
 
-    def location(self, counter, *, authenticated=True):
+    def location(self, counter, *, authenticated=True, gps_fix=True):
+        position = {"latitude": 8.51, "longitude": 124.81} if gps_fix else {}
+        headers = {"Authorization": "Bearer " + NODE_TOKEN} if authenticated else {}
+        if gps_fix:
+            headers["X-GPS-Source"] = "gnss"
         return request(self.receiver_base + "/location", method="POST",
-                       headers={"Authorization": "Bearer " + NODE_TOKEN} if authenticated else {},
-                       body={"node_id": "node_A", "event_id": str(counter), "gps_fix": True,
-                             "latitude": 8.51, "longitude": 124.81})
+                       headers=headers,
+                       body={"node_id": "node_A", "event_id": str(counter), "gps_fix": gps_fix, **position})
 
     def upload(self, counter, *, positive=True, authenticated=True):
         headers = {"Content-Type": "application/octet-stream", "X-Node-ID": "node_A",
-                   "X-Event-ID": str(counter), "X-GPS-Fix": "true",
+                   "X-Event-ID": str(counter), "X-GPS-Fix": "true", "X-GPS-Source": "gnss",
                    "X-GPS-Lat": "8.51", "X-GPS-Lng": "124.81"}
         if authenticated:
             headers["Authorization"] = "Bearer " + NODE_TOKEN
@@ -228,7 +230,9 @@ class Smoke:
         self.create_account()
         self.start_next()
         self.login()
-        require(len(self.state()["alerts"]) == 0, "Isolated app must begin with no incidents")
+        state = self.state()
+        require(not state["alerts"] and not state["sensors"] and not state["teams"],
+                "The dashboard must begin without incidents, nodes or dispatch teams")
         self.start_receiver()
 
         require(self.location(10, authenticated=False)[0] == 401, "GPS requires node authentication")
@@ -242,6 +246,14 @@ class Smoke:
             sensor["id"] == "NODE-01" and sensor.get("gpsFix") is True
             and sensor["lat"] == 8.51 and sensor["lng"] == 124.81 for sensor in value["sensors"]))
         require(len(state["alerts"]) == 0, "GPS must not create an incident")
+
+        require(self.location(11, gps_fix=False)[0] == 200, "Coordinate-free heartbeat must be accepted")
+        self.wait_state("forwarded heartbeat", lambda value: any(
+            event["nodeId"] == "NODE-01" and event["type"] == "NODE_CHECK_IN" for event in value["nodeEvents"]))
+        status, _, page = request(self.base + "/sensor-nodes", headers={"Cookie": self.cookie})
+        require(status == 200 and b"Last reported GPS position" in page and b"Last GPS fix" in page
+                and b"No clip classified yet" in page and b"no current fix" not in page,
+                "Node cards must distinguish the saved GPS position, contact and audio")
 
         status, _, body = self.upload(20)
         response = json.loads(body)

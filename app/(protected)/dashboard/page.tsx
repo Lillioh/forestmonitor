@@ -28,6 +28,9 @@ export default function Home() {
 
         {/* Sensor Cards */}
         <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          {sensors.length === 0 && (
+            <p className="text-xs text-[var(--text-muted)]">Waiting for the first GPS fix from a sensor node.</p>
+          )}
           {sensors.map((sensor) => (
             <SensorCard
               key={sensor.id}

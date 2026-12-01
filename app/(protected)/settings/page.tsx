@@ -5,7 +5,7 @@ import { useAlerts } from "@/context/AlertsContext";
 import { alertsToCsv, downloadTextFile } from "@/lib/format";
 
 export default function SettingsPage() {
-  const { settings, user, teams, sensors, alerts, saveSettings, addTeam, removeTeam, simulationEnabled, triggerDetection, readOnly } = useAlerts();
+  const { settings, user, teams, sensors, alerts, saveSettings, addTeam, removeTeam, readOnly } = useAlerts();
   const admin = user.role === "admin" && !readOnly;
   const [outpostName, setOutpostName] = useState(settings.outpostName);
   const [location, setLocation] = useState(settings.location);
@@ -62,7 +62,6 @@ export default function SettingsPage() {
       <div className="flex flex-wrap items-center gap-3"><label className="text-xs">Format <select value={exportFormat} onChange={(e) => setExportFormat(e.target.value as typeof exportFormat)} className="ml-2 rounded border border-[var(--border)] bg-[var(--panel)] p-2"><option>CSV</option><option>JSON</option><option>GeoJSON</option></select></label><button onClick={exportData} className={button}>Export data</button></div>
       <p className="mt-3 text-xs text-[var(--text-muted)]">Exports contain monitoring records. Device backups must also include accounts, configuration, and recordings.</p>
     </Panel>
-    {simulationEnabled && admin && <Panel title="Test detection"><p className="mb-3 text-xs text-[var(--text-muted)]">Test detections are labeled SIMULATED and saved in the incident log.</p><button onClick={() => triggerDetection()} className={button}>Generate test detection</button></Panel>}
   </div>;
 }
 

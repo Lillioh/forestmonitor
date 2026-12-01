@@ -7,8 +7,9 @@ import threading
 import time
 import urllib.error
 import unittest
+import wave
 from pathlib import Path
-from receiver import Receiver, create_app, AUDIO_BYTES, THRESHOLD, NoRedirect
+from receiver import Receiver, create_app, AUDIO_BYTES, SAMPLE_RATE, WAV_HEADER_BYTES, THRESHOLD, NoRedirect
 
 TOKEN = 'a' * 32
 INGEST = 'z' * 32
@@ -545,6 +546,69 @@ class ReceiverTest(unittest.TestCase):
                                 json={'node_id': 'node_A', 'gps_fix': False})
             self.assertEqual(res_next.status_code, 200)
             self.assertEqual(permission_attempts[0], 1)
+        finally:
+            r.close()
+
+    def test_optional_wav_archiving_saves_valid_wav_and_respects_retries(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+
+        base = Path(self.tmp.name)
+        not_a_dir = base / 'regular-file.txt'
+        not_a_dir.write_text('x', encoding='utf-8')
+        with self.assertRaises(ValueError):
+            Receiver({**self.config, 'database': str(base / 'bad1.sqlite'), 'wav_dir': not_a_dir}, self.classify)
+        with self.assertRaises(ValueError):
+            Receiver({**self.config, 'database': str(base / 'bad2.sqlite'), 'wav_dir': 123}, self.classify)
+
+        fixed_epoch = datetime(2026, 12, 1, 15, 45, 10, tzinfo=timezone.utc).timestamp()
+        wav_dir = base / 'wav_archive'
+        pcm = bytes((i % 251 for i in range(AUDIO_BYTES)))
+        cfg = {
+            **self.config,
+            'database': str(base / 'wav.sqlite'),
+            'capacity': 10,
+            'wav_dir': str(wav_dir),
+            'clock_now': lambda: fixed_epoch,
+        }
+        r = Receiver(cfg, self.classify)
+        try:
+            app = create_app(r).test_client()
+            headers = {**self.auth, 'X-Event-ID': '1', 'X-Node-ID': 'node_A', 'X-GPS-Fix': '0'}
+
+            self.assertEqual(app.post('/upload', headers={'X-Node-ID': 'node_A'}, data=pcm).status_code, 401)
+            self.assertEqual(app.post('/upload', headers=headers, data=b'short').status_code, 400)
+            self.assertEqual(list(wav_dir.glob('*.wav')), [])
+
+            ok = app.post('/upload', headers=headers, data=pcm)
+            self.assertEqual(ok.status_code, 200)
+            files = sorted(wav_dir.glob('*.wav'))
+            self.assertEqual([f.name for f in files], ['NODE-01_20261201T154510Z_event0001.wav'])
+            saved = files[0]
+            self.assertEqual(saved.stat().st_size, AUDIO_BYTES + WAV_HEADER_BYTES)
+            with wave.open(str(saved), 'rb') as wf:
+                self.assertEqual(wf.getnchannels(), 1)
+                self.assertEqual(wf.getsampwidth(), 2)
+                self.assertEqual(wf.getframerate(), SAMPLE_RATE)
+                self.assertEqual(wf.getnframes(), AUDIO_BYTES // 2)
+                self.assertEqual(wf.readframes(AUDIO_BYTES // 2), pcm)
+
+            # Exact retry does not create duplicate WAVs or re-run inference; missing file is restored.
+            self.assertEqual(app.post('/upload', headers=headers, data=pcm).status_code, 200)
+            self.assertEqual(self.calls, 1)
+            self.assertEqual(len(list(wav_dir.glob('*.wav'))), 1)
+            saved.unlink()
+            self.assertEqual(app.post('/upload', headers=headers, data=pcm).status_code, 200)
+            self.assertEqual(self.calls, 1)
+            self.assertTrue(saved.exists())
+
+            # WAV filesystem error cleans up temp file without losing queued observation.
+            headers2 = {**headers, 'X-Event-ID': '2'}
+            with patch('os.replace', side_effect=OSError('readonly archive')):
+                res2 = app.post('/upload', headers=headers2, data=pcm)
+            self.assertEqual(res2.status_code, 200)
+            self.assertEqual(list(wav_dir.glob('.tmp-audio-*')), [])
+            self.assertEqual(r.db.execute('SELECT COUNT(*) FROM events').fetchone()[0], 2)
         finally:
             r.close()
 

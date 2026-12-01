@@ -8,12 +8,14 @@ import os
 import re
 import sqlite3
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import wave
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -21,7 +23,9 @@ from flask import Flask, jsonify, request
 
 ID = re.compile(r"^[1-9][0-9]{0,15}$")
 NODE_ID = re.compile(r"^[A-Za-z0-9._:-]{1,40}$")
+SAMPLE_RATE = 22050
 AUDIO_BYTES = 88200
+WAV_HEADER_BYTES = 44
 THRESHOLD = 0.70
 GPS_UTC = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?Z$")
 MIN_GPS_EPOCH = 1767225600.0  # 2026-01-01T00:00:00Z
@@ -34,16 +38,21 @@ class Invalid(Exception):
         self.status = status
 
 
-def gps(fix, lat=None, lng=None):
+def gps(fix, lat=None, lng=None, source=None):
     if type(fix) is not bool:
         raise Invalid('gps_fix must be true or false')
+    if source is not None and (source != 'gnss' or not fix):
+        raise Invalid('invalid X-GPS-Source')
     if not fix:
         return {'fix': False}
     if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in (lat, lng)):
         raise Invalid('invalid GPS coordinates')
     if not (-90 <= lat <= 90 and -180 <= lng <= 180):
         raise Invalid('invalid GPS coordinates')
-    return {'fix': True, 'latitude': lat, 'longitude': lng}
+    position = {'fix': True, 'latitude': lat, 'longitude': lng}
+    if source is not None:
+        position['source'] = source
+    return position
 
 
 def header_gps(headers):
@@ -51,9 +60,10 @@ def header_gps(headers):
     if flag not in ('true', 'false', '1', '0'):
         raise Invalid('invalid X-GPS-Fix')
     if flag in ('false', '0'):
-        return gps(False)
+        return gps(False, source=headers.get('X-GPS-Source'))
     try:
-        return gps(True, float(headers.get('X-GPS-Lat', '')), float(headers.get('X-GPS-Lng', '')))
+        return gps(True, float(headers.get('X-GPS-Lat', '')), float(headers.get('X-GPS-Lng', '')),
+                   source=headers.get('X-GPS-Source'))
     except ValueError:
         raise Invalid('invalid GPS coordinates') from None
 
@@ -154,6 +164,17 @@ class Receiver:
         self.threshold = float(raw_threshold)
         if not math.isfinite(self.threshold) or not 0 < self.threshold <= 1:
             raise ValueError('Invalid detection threshold')
+        raw_wav_dir = config.get('wav_dir')
+        if raw_wav_dir is None or (isinstance(raw_wav_dir, str) and not raw_wav_dir.strip()):
+            self.wav_dir = None
+        else:
+            if not isinstance(raw_wav_dir, (str, Path)):
+                raise ValueError('Invalid WAV directory')
+            wav_path = Path(raw_wav_dir.strip() if isinstance(raw_wav_dir, str) else raw_wav_dir)
+            if wav_path.exists() and not wav_path.is_dir():
+                raise ValueError('WAV directory path is not a directory')
+            wav_path.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.wav_dir = wav_path
         self.classifier = classifier
         self.lock = threading.Lock()
         self.stop = threading.Event()
@@ -270,6 +291,47 @@ class Receiver:
                 pass  # SQLite can automatically roll back on a full disk.
             raise
 
+    def _wav_filename(self, node, event_id, received_at):
+        safe_node = re.sub(r'[^A-Za-z0-9._-]', '_', node)
+        stamp = datetime.fromtimestamp(received_at / 1000.0, tz=timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+        return f'{safe_node}_{stamp}_event{int(event_id):04d}.wav'
+
+    def _save_wav(self, node, event_id, received_at, audio, classification):
+        if self.wav_dir is None or audio is None:
+            return None
+        target = self.wav_dir / self._wav_filename(node, event_id, received_at)
+        if target.exists():
+            return target
+        tmp_path = None
+        try:
+            self.wav_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd, name = tempfile.mkstemp(prefix='.tmp-audio-', suffix='.wav', dir=self.wav_dir)
+            tmp_path = Path(name)
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            with os.fdopen(fd, 'wb') as raw_file:
+                with wave.open(raw_file, 'wb') as wav_file:
+                    wav_file.setnchannels(1)
+                    wav_file.setsampwidth(2)
+                    wav_file.setframerate(SAMPLE_RATE)
+                    wav_file.writeframes(audio)
+                raw_file.flush()
+                os.fsync(raw_file.fileno())
+            os.replace(tmp_path, target)
+            tmp_path = None
+            label = 'CHAINSAW' if classification and classification.get('detected') else 'background'
+            prob = classification['probability'] if classification else 0.0
+            logging.info('Saved WAV %s (%d bytes, score=%.3f, %s)',
+                         target.name, len(audio) + WAV_HEADER_BYTES, prob, label)
+            return target
+        except OSError as exc:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            logging.warning('Unable to save WAV for %s/%s (%s)', node, event_id, type(exc).__name__)
+            return None
+
     def accept(self, node, event_id, kind, position, audio=None, gps_utc=None, timing=None):
         if not isinstance(event_id, str) or not ID.fullmatch(event_id) or int(event_id) > 9007199254740991:
             raise Invalid('X-Event-ID must be a positive decimal counter')
@@ -280,6 +342,8 @@ class Receiver:
             now = int(self._clock_now() * 1000)
             existing = self._check_admission(node, event_id, digest, now)
             if existing is not None:
+                if kind == 'audio':
+                    self._save_wav(node, event_id, existing['received_at'], audio, existing.get('classification'))
                 return existing
             if kind != 'audio':
                 envelope = self._commit_event(node, event_id, digest, now, position, kind, None)
@@ -297,8 +361,10 @@ class Receiver:
         with self.lock:
             existing = self._check_admission(node, event_id, digest, now)
             if existing is not None:
+                self._save_wav(node, event_id, existing['received_at'], audio, existing.get('classification'))
                 return existing
             envelope = self._commit_event(node, event_id, digest, now, position, kind, classification, timing)
+        self._save_wav(node, event_id, envelope['received_at'], audio, classification)
         self.wake.set()
         return envelope
 
@@ -396,7 +462,9 @@ def create_app(receiver):
         if header_id is not None and body_id is not None and header_id != body_id:
             raise Invalid('conflicting event IDs')
         event_id = header_id if header_id is not None else body_id
-        result = receiver.accept(node, event_id, 'location', gps(data.get('gps_fix'), data.get('latitude'), data.get('longitude')), gps_utc=request.headers.get('X-GPS-UTC'))
+        position = gps(data.get('gps_fix'), data.get('latitude'), data.get('longitude'),
+                       source=request.headers.get('X-GPS-Source'))
+        result = receiver.accept(node, event_id, 'location', position, gps_utc=request.headers.get('X-GPS-UTC'))
         return jsonify(accepted=True, event_id=result['event_id']), 200
 
     @app.post('/upload')

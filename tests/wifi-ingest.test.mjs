@@ -4,8 +4,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { getDatabase } from "../lib/server/database.mjs";
-import { initializeMonitoring, readState, StoreError } from "../lib/server/monitoring.mjs";
+import { addTeam, initializeMonitoring, readState, StoreError } from "../lib/server/monitoring.mjs";
 import { ingestObservation } from "../lib/server/ingestion.mjs";
 import { currentSensor } from "../lib/server/sensor-status.mjs";
 
@@ -14,15 +15,12 @@ const connections = [];
 const now = Date.now();
 const receiver = "7f497af2-2616-4cfe-8f2e-1cb0f8ec20d9";
 const otherReceiver = "508f1535-1ec8-4a57-9bd5-8e763f6efaf4";
-const defaults = {
-  sensors: [{ id: "NODE-01", name: "North node", lat: 8.46, lng: 124.7 }],
-  teams: [], settings: { outpostName: "Test outpost", location: "Test forest" },
-};
+const settings = { outpostName: "Test outpost", location: "Test forest" };
 
 beforeEach(() => {
   delete process.env.FOREST_DEPLOYMENT;
   process.env.FOREST_DATABASE_PATH = join(directory, `${connections.length}.sqlite`);
-  initializeMonitoring(defaults);
+  initializeMonitoring(settings);
   connections.push(getDatabase());
 });
 
@@ -36,7 +34,7 @@ after(() => {
 function observation(overrides = {}) {
   return {
     version: 1, receiver_id: receiver, sequence: 1, event_id: "boot1:record1", node_id: "NODE-01",
-    received_at: now - 1000, gps: { fix: true, latitude: 8.5, longitude: 124.8 }, kind: "location",
+    received_at: now - 1000, gps: { fix: true, source: "gnss", latitude: 8.5, longitude: 124.8 }, kind: "location",
     ...overrides,
   };
 }
@@ -80,11 +78,11 @@ test("ingestion rejects malformed and unexpected fields without writing anything
     { ...valid, received_at: now + 86_400_000 }, { ...valid, kind: "sound" },
     { ...valid, audio: "private-recording" }, { ...valid, radiusM: 12 },
     { ...valid, gps: null }, { ...valid, gps: { fix: "true", latitude: 8, longitude: 124 } },
-    { ...valid, gps: { fix: true, latitude: true, longitude: 124 } },
-    { ...valid, gps: { fix: true, latitude: 91, longitude: 124 } },
-    { ...valid, gps: { fix: true, latitude: 8, longitude: -181 } },
-    { ...valid, gps: { fix: true, latitude: NaN, longitude: 124 } },
-    { ...valid, gps: { fix: true, latitude: 8 } },
+    { ...valid, gps: { fix: true, source: "gnss", latitude: true, longitude: 124 } },
+    { ...valid, gps: { fix: true, source: "gnss", latitude: 91, longitude: 124 } },
+    { ...valid, gps: { fix: true, source: "gnss", latitude: 8, longitude: -181 } },
+    { ...valid, gps: { fix: true, source: "gnss", latitude: NaN, longitude: 124 } },
+    { ...valid, gps: { fix: true, source: "gnss", latitude: 8 } },
     { ...valid, gps: { fix: false, latitude: 8, longitude: 124 } },
     { ...valid, gps: { fix: false, accuracy: 5 } },
     { ...valid, classification: audio().classification },
@@ -119,21 +117,36 @@ test("classification requires finite scores, exact model identity and a consiste
   assert.equal(readState().alerts.length, 1);
 });
 
-test("true and false GPS update fix state while preserving the last known position", () => {
+test("a heartbeat without coordinates preserves the last GPS position and logs a check-in", () => {
+  getDatabase().prepare("INSERT INTO sensors VALUES (?, ?)").run("NODE-02", '{"id":"NODE-02","lat":8.46,"lng":124.7,"lastSyncAt":0}');
+  assert.deepEqual(readState().sensors, []);
   assert.deepEqual(ingest(observation()), { accepted: true, event_id: "boot1:record1", node_id: "NODE-01", alert_id: null, duplicate: false });
   let sensor = storedSensor();
   assert.equal(sensor.lat, 8.5); assert.equal(sensor.lng, 124.8);
   assert.equal(sensor.gpsFix, true); assert.equal(sensor.lastGpsAt, now - 1000);
   assert.equal(sensor.lastSyncAt, now - 1000);
   assert.equal(sensor.receiverId, receiver); assert.equal(sensor.receiverSequence, 1);
-  assert.deepEqual(sensor.configuredPosition, { lat: 8.46, lng: 124.7 });
+  assert.deepEqual(readState().sensors.map(({ id, lat, lng }) => ({ id, lat, lng })), [{ id: "NODE-01", lat: 8.5, lng: 124.8 }]);
   const measured = { signal: sensor.signal, battery: sensor.battery, uptimeHours: sensor.uptimeHours, temperature: sensor.temperature };
   ingest(observation({ sequence: 2, event_id: "boot1:record2", received_at: now, gps: { fix: false } }));
   sensor = storedSensor();
   assert.equal(sensor.gpsFix, false); assert.equal(sensor.lat, 8.5); assert.equal(sensor.lng, 124.8);
   assert.equal(sensor.lastGpsAt, now - 1000); assert.equal(sensor.lastSyncAt, now);
   assert.deepEqual({ signal: sensor.signal, battery: sensor.battery, uptimeHours: sensor.uptimeHours, temperature: sensor.temperature }, measured);
-  assert.equal(readState().alerts.length, 0);
+  const state = readState();
+  assert.deepEqual(state.nodeEvents.map((event) => event.type), ["NODE_CHECK_IN", "GPS_RECEIVED"]);
+  assert.equal(state.alerts.length, 0);
+});
+
+test("untagged coordinates stay off the map and old audio cannot move a live GPS pin", () => {
+  ingest(observation({ gps: { fix: true, latitude: 1, longitude: 2 } }));
+  assert.deepEqual(readState().sensors, []);
+  ingest(observation({ event_id: "gps", sequence: 2, gps: { fix: true, source: "gnss", latitude: 8.51, longitude: 124.81 } }));
+  const clip = audio({ event_id: "buffered", sequence: 3, received_at: now, gps: { fix: true, source: "gnss", latitude: 8.5, longitude: 124.8 } });
+  ingest(clip);
+  const { sensors, alerts } = readState();
+  assert.deepEqual([sensors[0].lat, sensors[0].lng], [8.51, 124.81]);
+  assert.deepEqual([alerts[0].lat, alerts[0].lng], [8.5, 124.8]);
 });
 
 test("positive classification creates one truthful incident and exact replay has no effects", () => {
@@ -182,9 +195,9 @@ test("changed identities, unknown nodes and receiver takeover are rejected witho
 });
 
 test("older queued audio creates its historical incident once without rewinding the node", () => {
-  ingest(observation({ sequence: 20, event_id: "newest", received_at: now, gps: { fix: true, latitude: 10, longitude: 120 } }));
+  ingest(observation({ sequence: 20, event_id: "newest", received_at: now, gps: { fix: true, source: "gnss", latitude: 10, longitude: 120 } }));
   const latest = storedSensor();
-  const old = audio({ sequence: 19, event_id: "older", received_at: now - 60_000, gps: { fix: true, latitude: 9, longitude: 121 } });
+  const old = audio({ sequence: 19, event_id: "older", received_at: now - 60_000, gps: { fix: true, source: "gnss", latitude: 9, longitude: 121 } });
   ingest(old);
   assert.deepEqual(storedSensor(), latest);
   const alert = readState().alerts[0];
@@ -201,23 +214,55 @@ test("a previously used older receiver sequence cannot identify a second event",
   assert.deepEqual(snapshot(), before);
 });
 
-test("no-fix incidents label configured and last-known fallback positions", () => {
-  ingest(audio({ gps: { fix: false } }));
-  let alert = readState().alerts[0];
-  assert.equal(alert.locationBasis, "node_configured"); assert.equal(alert.lat, 8.46); assert.equal(alert.lng, 124.7);
-  ingest(observation({ sequence: 2, event_id: "fix", received_at: now - 500, gps: { fix: true, latitude: 9, longitude: 125 } }));
+test("positive audio before a GPS fix is logged without creating a map incident", () => {
+  assert.equal(ingest(audio({ gps: { fix: false } })).alert_id, null);
+  let state = readState();
+  assert.deepEqual(state.sensors, []);
+  assert.deepEqual(state.alerts, []);
+  assert.equal(state.nodeEvents[0].type, "CHAINSAW_DETECTED");
+  ingest(observation({ sequence: 2, event_id: "fix", received_at: now - 500, gps: { fix: true, source: "gnss", latitude: 9, longitude: 125 } }));
   ingest(audio({ sequence: 3, event_id: "no-fix", received_at: now, gps: { fix: false } }));
-  alert = readState().alerts[0];
+  state = readState();
+  const alert = state.alerts[0];
   assert.equal(alert.locationBasis, "node_last_known"); assert.equal(alert.lat, 9); assert.equal(alert.lng, 125);
   assert.equal(alert.radiusM, null); assert.deepEqual(alert.tdoa, []);
 });
 
 test("an old no-fix recording never borrows a GPS position learned after the recording", () => {
-  ingest(observation({ sequence: 10, event_id: "later-fix", received_at: now, gps: { fix: true, latitude: 9, longitude: 125 } }));
+  ingest(observation({ sequence: 10, event_id: "later-fix", received_at: now, gps: { fix: true, source: "gnss", latitude: 9, longitude: 125 } }));
   ingest(audio({ sequence: 9, event_id: "historical-no-fix", received_at: now - 60_000, gps: { fix: false } }));
-  const alert = readState().alerts[0];
-  assert.equal(alert.locationBasis, "node_configured"); assert.equal(alert.lat, 8.46); assert.equal(alert.lng, 124.7);
+  assert.deepEqual(readState().alerts, []);
+  assert.equal(readState().nodeEvents.find((event) => event.type === "CHAINSAW_DETECTED").timestamp, now - 60_000);
   assert.equal(storedSensor().lat, 9);
+});
+
+test("the backed-up reset clears the dashboard and ignores the receiver's old queue", () => {
+  const original = audio();
+  ingest(original);
+  const db = getDatabase();
+  db.prepare("INSERT INTO users (username, name, password_hash, role, created_at) VALUES ('test', 'Test', 'fixture', 'admin', ?)").run(now);
+  addTeam("Existing team", 1);
+  const spoolPath = join(directory, "reset-receiver.sqlite");
+  const spool = new DatabaseSync(spoolPath);
+  spool.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta VALUES ('sequence', '2');");
+  spool.prepare("INSERT INTO meta VALUES ('receiver_id', ?)").run(receiver);
+  spool.close();
+  const backupPath = join(directory, "reset-backup");
+  const result = JSON.parse(execFileSync(process.execPath, ["scripts/reset-monitoring.mjs", spoolPath, backupPath], { encoding: "utf8" }));
+  assert.deepEqual(result.remaining, { incidents: 0, sensors: 0, node_events: 0, teams: 0, audit_log: 0, users: 1 });
+  const copy = new DatabaseSync(join(backupPath, "dashboard.sqlite"), { readOnly: true });
+  try {
+    assert.equal(copy.prepare("SELECT count(*) AS n FROM incidents").get().n, 1);
+  } finally {
+    copy.close();
+  }
+  assert.deepEqual(readState().settings, settings);
+  assert.equal(ingest(original).alert_id, null);
+  assert.equal(ingest(audio({ sequence: 2, event_id: "queued-before-reset" })).duplicate, true);
+  assert.deepEqual(readState().nodeEvents, []);
+  assert.deepEqual(readState().sensors, []);
+  assert.equal(ingest(observation({ sequence: 3, event_id: "fresh-fix" })).duplicate, false);
+  assert.equal(readState().sensors[0].id, "NODE-01");
 });
 
 test("node freshness uses receiver time and stays online without a degraded state", () => {
@@ -228,8 +273,9 @@ test("node freshness uses receiver time and stays online without a degraded stat
   const fresh = storedSensor();
   assert.equal(currentSensor(fresh, now).status, "ONLINE");
   assert.equal(currentSensor(fresh, now + 90_001).status, "ONLINE");
-  assert.equal(currentSensor(fresh, now + 180_000).status, "ONLINE");
-  assert.equal(currentSensor(fresh, now + 180_001).status, "OFFLINE");
+  assert.equal(currentSensor(fresh, now + 300_000).status, "ONLINE");
+  assert.equal(currentSensor(fresh, now + 360_000).status, "ONLINE");
+  assert.equal(currentSensor(fresh, now + 360_001).status, "OFFLINE");
   assert.equal(currentSensor({ ...fresh, gpsFix: false }, now).status, "ONLINE");
   assert.equal(currentSensor({ ...fresh, status: "DEGRADED" }, now).status, "ONLINE");
   assert.equal(currentSensor({ id: "legacy", status: "OFFLINE", lastSyncAt: 0 }, now).status, "OFFLINE");

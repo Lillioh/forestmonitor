@@ -7,19 +7,24 @@ import { execFileSync } from "node:child_process";
 import { DatabaseSync, backup } from "node:sqlite";
 import { getDatabase } from "../lib/server/database.mjs";
 import { createAccount, authenticate, getSessionUser, revokeSession, resetPassword } from "../lib/server/accounts.mjs";
-import { initializeMonitoring, readState, createDetection, updateIncident, addTeam, removeTeam, saveSettings } from "../lib/server/monitoring.mjs";
+import { initializeMonitoring, readState, updateIncident, addTeam, removeTeam, saveSettings } from "../lib/server/monitoring.mjs";
+import { ingestObservation } from "../lib/server/ingestion.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "forest-monitor-test-"));
 process.env.FOREST_DATABASE_PATH = join(dir, "test.sqlite");
-delete process.env.FOREST_SIMULATION_ENABLED;
 let admin;
 let incident;
+let patrol;
 const secret = "A unique local test password 2026";
-const defaults = {
-  sensors: [{ id: "NODE-01", name: "NODE-01", lat: 8.46, lng: 124.7, status: "ONLINE", signal: 90, battery: 80, uptimeHours: 20, lastSyncAt: 100 }],
-  teams: [{ id: "alpha", name: "Alpha", shortCode: "A", members: 3, channel: "Local Radio", status: "ACTIVE" }, { id: "offline", name: "Offline", status: "OFFLINE" }],
-  settings: { outpostName: "Test outpost", location: "Test forest" },
-};
+const settings = { outpostName: "Test outpost", location: "Test forest" };
+
+function detect(sequence, timestamp) {
+  return ingestObservation({
+    version: 1, receiver_id: "11111111-2222-4333-8444-555555555555", sequence, event_id: String(sequence), node_id: "NODE-01",
+    received_at: timestamp, gps: { fix: true, source: "gnss", latitude: 8.46, longitude: 124.7 }, kind: "audio",
+    classification: { probability: 0.95, threshold: 0.9, detected: true, model_sha256: "a".repeat(64) },
+  }).alert_id;
+}
 
 after(() => {
   getDatabase().close();
@@ -63,35 +68,36 @@ test("login throttling survives requests and does not disclose account existence
   assert.equal((await authenticate("unregistered", secret)).status, 429);
 });
 
-test("monitoring initializes once without inventing telemetry or reseeding deleted teams", () => {
-  initializeMonitoring(defaults);
-  let state = readState();
-  assert.equal(state.simulationEnabled, false);
+test("monitoring initializes without inventing telemetry or reseeding deleted teams", () => {
+  initializeMonitoring(settings);
+  const state = readState();
   assert.equal(state.alerts.length, 0);
-  assert.equal(state.sensors[0].status, "OFFLINE");
-  assert.equal(state.sensors[0].lastSyncAt, 0);
-  removeTeam("offline", admin.id);
-  initializeMonitoring(defaults);
-  state = readState();
-  assert.equal(state.teams.length, 1);
+  assert.deepEqual(state.sensors, []);
+  assert.deepEqual(state.teams, []);
+  const removed = addTeam("Temporary patrol", admin.id);
+  removeTeam(removed.id, admin.id);
+  initializeMonitoring(settings);
+  assert.deepEqual(readState().teams, []);
 });
 
 test("incident IDs are persistent, dispatch timing is measured, and terminal transitions are enforced", () => {
-  incident = createDetection({ timestamp: Date.now() - 120_000, lat: 8.46, lng: 124.7, classification: "Chainsaw Noise", confidence: 95, radiusM: 10, zone: "Test zone", nodeId: "NODE-01", tdoa: [], priority: "HIGH", source: "SIMULATION" }, admin.id);
+  patrol = addTeam("Alpha", admin.id);
+  detect(1, Date.now() - 120_000);
+  incident = readState().alerts[0];
   assert.equal(incident.id, "001");
   assert.throws(() => updateIncident(incident.id, "resolve", undefined, admin.id));
   assert.throws(() => updateIncident(incident.id, "dispatch", "missing", admin.id));
-  const dispatched = updateIncident(incident.id, "dispatch", "alpha", admin.id);
+  const dispatched = updateIncident(incident.id, "dispatch", patrol.id, admin.id);
   assert.equal(dispatched.status, "DISPATCHED");
   assert.ok(dispatched.responseMinutes >= 2 && dispatched.responseMinutes < 2.1);
-  const repeat = updateIncident(incident.id, "dispatch", "alpha", admin.id);
+  const repeat = updateIncident(incident.id, "dispatch", patrol.id, admin.id);
   assert.equal(repeat.dispatchedAt, dispatched.dispatchedAt);
   const resolved = updateIncident(incident.id, "resolve", undefined, admin.id);
   assert.equal(resolved.status, "RESOLVED");
   assert.equal(resolved.responseMinutes, dispatched.responseMinutes);
   assert.throws(() => updateIncident(incident.id, "false-positive", undefined, admin.id));
-  assert.throws(() => removeTeam("alpha", admin.id));
-  assert.equal(createDetection({ ...incident, timestamp: Date.now() }, admin.id).id, "002");
+  assert.throws(() => removeTeam(patrol.id, admin.id));
+  assert.equal(detect(2, Date.now()), "002");
 });
 
 test("configuration and team changes are committed, validated, and audited", () => {
